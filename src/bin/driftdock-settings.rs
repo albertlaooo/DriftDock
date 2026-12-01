@@ -48,6 +48,15 @@ const TITLE: &str = "DriftDock Settings";
 /// doesn't rewrite the file on every frame.
 const SAVE_DELAY: Duration = Duration::from_millis(150);
 
+/// Where donations go. The installer's finish page links to Ko-fi too
+/// (installer\driftdock.iss), so change it there as well.
+const KOFI_URL: &str = "https://ko-fi.com/albertlaooo";
+const SPONSORS_URL: &str = "https://github.com/sponsors/albertlaooo";
+/// Ko-fi's own coral, so its button is recognised at a glance.
+const KOFI: Color32 = Color32::from_rgb(255, 94, 91);
+/// GitHub Sponsors' pink, for its heart.
+const SPONSOR_PINK: Color32 = Color32::from_rgb(219, 97, 162);
+
 // ---- colours ----------------------------------------------------------------
 
 const BG: Color32 = Color32::from_rgb(20, 22, 26);
@@ -340,6 +349,10 @@ const SEARCH: &[(&str, Page)] = &[
     ("Check for updates automatically", Page::General),
     ("Check for updates now", Page::General),
     ("Settings file", Page::About),
+    ("Save configuration", Page::About),
+    ("Support DriftDock (donate)", Page::About),
+    ("Ko-fi (buy me a coffee)", Page::About),
+    ("GitHub Sponsors", Page::About),
 ];
 
 // ---- app state --------------------------------------------------------------
@@ -1582,6 +1595,41 @@ fn button(ui: &mut Ui, text: &str) -> egui::Response {
     )
 }
 
+/// Opens a web page in the default browser.
+fn open_url(url: &str) {
+    let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
+}
+
+/// A coffee cup with a handle, `size` points tall, centred on `c`. (Segoe UI
+/// has no cup glyph.)
+fn paint_cup(p: &egui::Painter, c: Pos2, size: f32, color: Color32) {
+    let w = size * 0.62;
+    let h = size * 0.6;
+    let body = Rect::from_min_size(pos2(c.x - size * 0.42, c.y - h * 0.35), vec2(w, h));
+    let round = (size * 0.18) as u8;
+    p.rect_filled(body, CornerRadius { nw: 1, ne: 1, sw: round, se: round }, color);
+    p.circle_stroke(pos2(body.right() + size * 0.02, body.top() + h * 0.4), size * 0.16, Stroke::new(size * 0.1, color));
+    // Two wisps of steam.
+    for dx in [0.3, 0.62] {
+        let x = body.left() + w * dx;
+        p.line_segment([pos2(x, body.top() - size * 0.08), pos2(x, body.top() - size * 0.3)], Stroke::new(size * 0.08, color));
+    }
+}
+
+/// The Ko-fi button: Ko-fi's coral with a cup, so it's recognised at a glance.
+fn kofi_button(ui: &mut Ui) -> egui::Response {
+    let text = "Support on Ko-fi";
+    let galley = ui.painter().layout_no_wrap(text.into(), FontId::new(13.0, semibold()), Color32::WHITE);
+    let size = vec2(12.0 + 16.0 + 6.0 + galley.size().x + 12.0, 34.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let fill = if response.hovered() { lerp_colour(KOFI, Color32::WHITE, 0.12) } else { KOFI };
+    let p = ui.painter();
+    p.rect_filled(rect, 8, fill);
+    paint_cup(p, pos2(rect.left() + 20.0, rect.center().y + 1.0), 16.0, Color32::WHITE);
+    p.galley(pos2(rect.left() + 34.0, rect.center().y - galley.size().y / 2.0), galley, Color32::WHITE);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
     ui.add(
         egui::Button::new(RichText::new(text).size(13.0).family(semibold()).color(ON_ACCENT))
@@ -1764,6 +1812,23 @@ impl SettingsApp {
             }
             ui.add_space(2.0);
         }
+
+        // A quiet support link pinned to the bottom of the sidebar.
+        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+            let hovered = response.hovered();
+            let p = ui.painter();
+            if hovered {
+                p.rect_filled(rect, 8, Color32::from_rgb(25, 28, 33));
+            }
+            let color = if hovered { TEXT } else { MUTED };
+            paint_cup(p, pos2(rect.left() + 24.0, rect.center().y + 1.0), 16.0, KOFI);
+            p.text(pos2(rect.left() + 44.0, rect.center().y), Align2::LEFT_CENTER, "Support DriftDock", FontId::proportional(13.0), color);
+            let response = response.on_hover_text("Opens DriftDock's Ko-fi page").on_hover_cursor(egui::CursorIcon::PointingHand);
+            if response.clicked() {
+                open_url(KOFI_URL);
+            }
+        });
     }
 
     fn header(&mut self, ui: &mut Ui) {
@@ -2451,7 +2516,7 @@ impl SettingsApp {
             rows.row("Icon opacity", None, true, SLIDER_W, |ui| slider(ui, &mut s.icon_opacity, 50..=100, "%"));
             rows.row(
                 "Square icons",
-                Some("Every icon becomes the same rounded square, like a Mac. Icons of other shapes sit on a light tile."),
+                Some("Every icon becomes the same rounded square. Icons of other shapes sit on a light tile."),
                 true,
                 44.0,
                 |ui| {
@@ -2890,15 +2955,64 @@ impl SettingsApp {
             });
         ui.add_space(12.0);
         let path = config::path();
+        let mut save_copy = false;
         card(ui, |rows| {
             rows.row("Settings file", Some(&path.display().to_string()), true, 230.0, |ui| {
-                if button(ui, "Show in folder").clicked() {
-                    let _ = std::process::Command::new("explorer.exe").arg(format!("/select,{}", path.display())).spawn();
-                }
-                if button(ui, "Open").clicked() {
-                    let _ = std::process::Command::new("notepad.exe").arg(&path).spawn();
-                }
+                save_copy = button(ui, "Save configuration...").clicked();
             });
+        });
+        if save_copy {
+            self.save_config_copy();
+        }
+        ui.add_space(12.0);
+        card(ui, |rows| {
+            rows.row(
+                "Support DriftDock",
+                Some("Enjoying DriftDock? It's free and always will be. Your support helps keep it maintained and improving."),
+                true,
+                300.0,
+                |ui| {
+                    // Right to left: GitHub Sponsors sits after Ko-fi.
+                    let mut sponsor = egui::text::LayoutJob::default();
+                    let font = FontId::proportional(13.0);
+                    sponsor.append("\u{2665} ", 0.0, egui::TextFormat::simple(font.clone(), SPONSOR_PINK));
+                    sponsor.append("GitHub Sponsors", 0.0, egui::TextFormat::simple(font, TEXT));
+                    let sponsor = egui::Button::new(sponsor)
+                        .fill(FIELD)
+                        .stroke(Stroke::new(1.0, BORDER))
+                        .corner_radius(8)
+                        .min_size(vec2(0.0, 34.0));
+                    if ui.add(sponsor).clicked() {
+                        open_url(SPONSORS_URL);
+                    }
+                    if kofi_button(ui).clicked() {
+                        open_url(KOFI_URL);
+                    }
+                },
+            );
+        });
+    }
+
+    /// Saves a copy of the settings file wherever the user picks.
+    fn save_config_copy(&mut self) {
+        // Not "DriftDock.toml": saved next to the program, that name would
+        // switch the dock to portable mode.
+        let Some(dest) = rfd::FileDialog::new()
+            .set_title("Save configuration")
+            .set_file_name("DriftDock-config.toml")
+            .add_filter("DriftDock configuration", &["toml"])
+            .save_file()
+        else {
+            return;
+        };
+        // Write any change still waiting to be saved (or a first file), so
+        // the copy is current.
+        if self.config != self.saved || !config::path().exists() {
+            self.save_now();
+        }
+        self.message = Some(match std::fs::copy(config::path(), &dest) {
+            Ok(_) => format!("Configuration saved to {}", dest.display()),
+            Err(e) => format!("Couldn't save the configuration: {e}"),
         });
     }
 }

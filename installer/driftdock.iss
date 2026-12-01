@@ -25,6 +25,8 @@
 #define DockExe "driftdock.exe"
 #define SettingsExe "driftdock-settings.exe"
 #define Bin "..\target\dist\release"
+; Also in src\bin\driftdock-settings.rs (KOFI_URL).
+#define KofiUrl "https://ko-fi.com/albertlaooo"
 
 [Setup]
 ; Never change AppId: it's how an update finds the installed copy.
@@ -85,6 +87,8 @@ Filename: "{app}\{#SettingsExe}"; Parameters: "--check-updates on"; Tasks: check
 Filename: "{app}\{#SettingsExe}"; Parameters: "--check-updates off"; Tasks: not checkupdates; Check: not IsUpgrade; Flags: runhidden waituntilterminated
 ; No skipifsilent: a silent update should bring the dock back.
 Filename: "{app}\{#DockExe}"; Description: "Start {#AppName} now"; Flags: postinstall nowait
+; Only offered after a fresh install, unticked, and never on a silent update.
+Filename: "{#KofiUrl}"; Description: "Support {#AppName} on Ko-fi"; Check: not IsUpgrade; Flags: postinstall shellexec nowait unchecked skipifsilent
 
 [UninstallRun]
 Filename: "{app}\{#SettingsExe}"; Parameters: "--autostart off"; RunOnceId: "RemoveAutostart"; Flags: runhidden waituntilterminated
@@ -157,6 +161,28 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   CloseDriftDock;
   Result := '';
+end;
+
+{ After a fresh install, the finish page says thanks and mentions Ko-fi
+  (the tick box under it opens the page). Updates keep the usual text. }
+procedure CurPageChanged(CurPageID: Integer);
+var
+  OldBottom, Shift: Integer;
+begin
+  if (CurPageID <> wpFinished) or Upgrading then
+    Exit;
+  WizardForm.FinishedHeadingLabel.Caption := 'Thanks for installing {#AppName}!';
+  OldBottom := WizardForm.FinishedLabel.Top + WizardForm.FinishedLabel.Height;
+  WizardForm.FinishedLabel.Caption :=
+    '{#AppName} is free, open source. If it earns ' +
+    'a spot on your desktop, a coffee helps keep it maintained: bug fixes, ' +
+    'support for new Windows updates, and the features you ask for.' + #13#10 + #13#10 +
+    'No pressure, and nothing is locked. The dock is yours either way.';
+  WizardForm.AdjustLabelHeight(WizardForm.FinishedLabel);
+  { Move the tick boxes down to make room, keeping their bottom edge. }
+  Shift := WizardForm.FinishedLabel.Top + WizardForm.FinishedLabel.Height - OldBottom;
+  WizardForm.RunList.Top := WizardForm.RunList.Top + Shift;
+  WizardForm.RunList.Height := WizardForm.RunList.Height - Shift;
 end;
 
 function InitializeUninstall: Boolean;

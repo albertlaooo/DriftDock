@@ -350,7 +350,7 @@ impl Default for Settings {
             label_shadow: [0, 0, 0, 255],
             label_shadow_opacity: 0,
             label_background: true,
-            square_icons: true,
+            square_icons: false,
             folder_view: FolderView::Grid,
             click_style: ClickStyle::Bounce,
             autohide: false,
