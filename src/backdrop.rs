@@ -34,6 +34,7 @@ pub extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
 
 pub struct Backdrop {
     hwnd: HWND,
+    instance: HINSTANCE,
     /// The window it sits behind.
     dock: HWND,
     /// Where it is now (screen pixels) and its corner radius, or None while hidden.
@@ -43,12 +44,45 @@ pub struct Backdrop {
     // Kept alive for as long as the blur shows.
     _visual: SpriteVisual,
     _target: DesktopWindowTarget,
-    _compositor: Compositor,
+    /// Made once: a thread can only have one dispatcher queue, so rebuilds
+    /// reuse these and only replace the window and what's drawn in it.
+    compositor: Compositor,
     _queue: DispatcherQueueController,
 }
 
 impl Backdrop {
     pub fn new(instance: HINSTANCE, dock: HWND) -> Option<Backdrop> {
+        // The compositor needs a dispatcher queue on this (the window's) thread.
+        let queue = unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_STA,
+            })
+        }
+        .ok()?;
+        let compositor = Compositor::new().ok()?;
+        let (hwnd, target, visual, shape) = Self::make(instance, &compositor)?;
+        Some(Backdrop {
+            hwnd,
+            instance,
+            dock,
+            placed: None,
+            shape,
+            _visual: visual,
+            _target: target,
+            compositor,
+            _queue: queue,
+        })
+    }
+
+    /// A new blur window, filled with the blurred backdrop and clipped to a
+    /// rounded rectangle.
+    #[allow(clippy::type_complexity)]
+    fn make(
+        instance: HINSTANCE,
+        compositor: &Compositor,
+    ) -> Option<(HWND, DesktopWindowTarget, SpriteVisual, CompositionRoundedRectangleGeometry)> {
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
@@ -66,17 +100,8 @@ impl Backdrop {
             )
             .ok()?
         };
-        match Self::compose(hwnd) {
-            Some((queue, compositor, target, visual, shape)) => Some(Backdrop {
-                hwnd,
-                dock,
-                placed: None,
-                shape,
-                _visual: visual,
-                _target: target,
-                _compositor: compositor,
-                _queue: queue,
-            }),
+        match Self::compose(hwnd, compositor) {
+            Some((target, visual, shape)) => Some((hwnd, target, visual, shape)),
             None => {
                 unsafe {
                     let _ = DestroyWindow(hwnd);
@@ -88,16 +113,10 @@ impl Backdrop {
 
     /// Sets up the window's compositor content: one visual filled with the
     /// blurred backdrop, clipped to a rounded rectangle.
-    #[allow(clippy::type_complexity)]
     fn compose(
         hwnd: HWND,
-    ) -> Option<(
-        DispatcherQueueController,
-        Compositor,
-        DesktopWindowTarget,
-        SpriteVisual,
-        CompositionRoundedRectangleGeometry,
-    )> {
+        compositor: &Compositor,
+    ) -> Option<(DesktopWindowTarget, SpriteVisual, CompositionRoundedRectangleGeometry)> {
         // Windows 11 only lets a window's backdrop brush see what's behind it
         // when the window asks for that; otherwise it shows black.
         let on: windows::Win32::Foundation::BOOL = true.into();
@@ -109,16 +128,6 @@ impl Backdrop {
                 size_of::<windows::Win32::Foundation::BOOL>() as u32,
             );
         }
-        // The compositor needs a dispatcher queue on this (the window's) thread.
-        let queue = unsafe {
-            CreateDispatcherQueueController(DispatcherQueueOptions {
-                dwSize: size_of::<DispatcherQueueOptions>() as u32,
-                threadType: DQTYPE_THREAD_CURRENT,
-                apartmentType: DQTAT_COM_STA,
-            })
-        }
-        .ok()?;
-        let compositor = Compositor::new().ok()?;
         let interop: ICompositorDesktopInterop = compositor.cast().ok()?;
         let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, false) }.ok()?;
         let visual = compositor.CreateSpriteVisual().ok()?;
@@ -129,7 +138,28 @@ impl Backdrop {
         let clip = compositor.CreateGeometricClipWithGeometry(&shape).ok()?;
         visual.SetClip(&clip).ok()?;
         target.SetRoot(&visual).ok()?;
-        Some((queue, compositor, target, visual, shape))
+        Some((target, visual, shape))
+    }
+
+    /// Swaps in a fresh blur window. A blur made while Windows was still
+    /// starting up (signing in) can come out black and stays that way, so
+    /// this is done again once Windows is ready. The new window takes the old
+    /// one's place before the old one goes, so nothing flickers. False if a
+    /// new one couldn't be made; the old one then stays.
+    pub fn rebuild(&mut self) -> bool {
+        let Some((hwnd, target, visual, shape)) = Self::make(self.instance, &self.compositor) else {
+            return false;
+        };
+        let old = std::mem::replace(&mut self.hwnd, hwnd);
+        self._target = target;
+        self._visual = visual;
+        self.shape = shape;
+        let area = self.placed.take();
+        self.place(area);
+        unsafe {
+            let _ = DestroyWindow(old);
+        }
+        true
     }
 
     /// Puts the blur at `area` (screen pixels, corner radius), right behind

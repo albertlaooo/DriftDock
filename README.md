@@ -6,7 +6,7 @@
 
 **A lightweight, zooming app dock for Windows.**
 
-Fast, small and written in Rust, in the spirit of the classic RocketDock.
+Fast, small and written in Rust.
 
 [![Latest release](https://img.shields.io/github/v/release/albertlaooo/DriftDock?include_prereleases)](https://github.com/albertlaooo/DriftDock/releases)
 [![Downloads](https://img.shields.io/github/downloads/albertlaooo/DriftDock/total)](https://github.com/albertlaooo/DriftDock/releases)
@@ -96,7 +96,6 @@ Bug reports, ideas and pull requests are welcome. Please [open an issue](https:/
 
 ## Acknowledgements
 
-- RocketDock by Punk Software, the dock that inspired DriftDock's look and feel
 - [tiny-skia](https://github.com/RazrFalcon/tiny-skia), [fontdue](https://github.com/mooman219/fontdue), [egui](https://github.com/emilk/egui) and [windows-rs](https://github.com/microsoft/windows-rs)
 
 ## License

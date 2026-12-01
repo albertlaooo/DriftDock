@@ -78,6 +78,16 @@ const HOTKEY_ID: i32 = 1;
 /// Frame timer for `--screenshot`.
 const SHOT_ID: usize = 3;
 const SHOT_FRAMES: u32 = 120;
+/// Rebuilds the blur behind the shelf shortly after Windows says something
+/// changed (Explorer started, transparency or theme changed). Restarting
+/// the timer on every message waits for a burst of them to settle.
+const REBLUR_ID: usize = 4;
+const REBLUR_MS: u32 = 500;
+/// Also rebuilds it every few seconds just after the dock starts: started
+/// at sign-in, Windows may not be ready to blur yet and may not say when it is.
+const STARTUP_REBLUR_ID: usize = 5;
+const STARTUP_REBLUR_MS: u32 = 5000;
+const STARTUP_REBLUR_UNTIL: Duration = Duration::from_secs(30);
 
 const CMD_DELETE: usize = 1;
 const CMD_ICON_SETTINGS: usize = 2;
@@ -452,6 +462,7 @@ fn main() -> Result<()> {
                 app.animate();
             });
             SetTimer(hwnd, POLL_ID, POLL_MS, None);
+            SetTimer(hwnd, STARTUP_REBLUR_ID, STARTUP_REBLUR_MS, None);
         }
         if shot.is_none() {
             let target: IDropTarget = DropTarget { hwnd, paths: RefCell::new(Vec::new()) }.into();
@@ -548,6 +559,20 @@ impl App {
         }
         let shown = self.backdrop.as_ref().and_then(|b| b.shown()).unwrap_or_default();
         BLUR_HWND.with(|b| b.set(shown));
+    }
+
+    /// Replaces the blur behind the shelf with a fresh one, in case it was
+    /// made before Windows could blur and came out black.
+    fn rebuild_backdrop(&mut self) {
+        if self.shot.is_some() {
+            return;
+        }
+        if let Some(backdrop) = self.backdrop.as_mut()
+            && backdrop.rebuild()
+        {
+            // Hands the new window to the window procedure (BLUR_HWND).
+            self.update_backdrop();
+        }
     }
 
     /// Hands new icon and shortcut work to the background loader.
@@ -1321,6 +1346,31 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             }
             WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => {
                 with_app(|app| app.relayout());
+                if msg == WM_SETTINGCHANGE {
+                    // Covers turning "Transparency effects" on or off.
+                    SetTimer(hwnd, REBLUR_ID, REBLUR_MS, None);
+                }
+                LRESULT(0)
+            }
+            WM_THEMECHANGED | WM_DWMCOMPOSITIONCHANGED => {
+                SetTimer(hwnd, REBLUR_ID, REBLUR_MS, None);
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            // Explorer (re)started: sent at sign-in and after it crashes.
+            m if m != 0 && m == taskbar_created() => {
+                SetTimer(hwnd, REBLUR_ID, REBLUR_MS, None);
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == REBLUR_ID => {
+                let _ = KillTimer(hwnd, REBLUR_ID);
+                with_app(|app| app.rebuild_backdrop());
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == STARTUP_REBLUR_ID => {
+                if PROCESS_START.with(|t| t.elapsed()) >= STARTUP_REBLUR_UNTIL {
+                    let _ = KillTimer(hwnd, STARTUP_REBLUR_ID);
+                }
+                with_app(|app| app.rebuild_backdrop());
                 LRESULT(0)
             }
             ipc::WM_RELOAD => {
@@ -1553,6 +1603,13 @@ fn track_leave(hwnd: HWND) {
     unsafe {
         let _ = TrackMouseEvent(&mut tme);
     }
+}
+
+/// The message Explorer sends every window when it starts and the taskbar
+/// appears (0 if Windows couldn't give us one).
+fn taskbar_created() -> u32 {
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
 }
 
 /// A mouse position on the dock window, in canvas pixels. The window only
