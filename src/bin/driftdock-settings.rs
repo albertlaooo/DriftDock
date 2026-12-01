@@ -2674,9 +2674,12 @@ impl SettingsApp {
         });
 
         section_title(ui, "Pop up on mouseover");
-        let can_pop = s.layering != Layering::Top;
+        let available = driftdock::config::POPUP_ON_MOUSEOVER_AVAILABLE;
+        let can_pop = available && s.layering != Layering::Top;
         card(ui, |rows| {
-            let hint = if can_pop {
+            let hint = if !available {
+                "Temporarily unavailable"
+            } else if can_pop {
                 "Touching the screen edge raises the dock above other windows"
             } else {
                 "Needs Layering set to Normal or Always below, above"

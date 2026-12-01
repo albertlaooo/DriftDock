@@ -828,7 +828,9 @@ impl App {
     /// mouse has been away it slides back out and drops behind windows.
     fn update_popup_layer(&mut self, peek: bool) {
         let s = &self.dock.config.settings;
-        let enabled = s.popup_on_mouseover && s.layering != Layering::Top;
+        let enabled = driftdock::config::POPUP_ON_MOUSEOVER_AVAILABLE
+            && s.popup_on_mouseover
+            && s.layering != Layering::Top;
         let delay = Duration::from_millis(s.popup_delay_ms.min(5000) as u64);
         let now = Instant::now();
         if !enabled {

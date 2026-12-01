@@ -302,6 +302,11 @@ pub struct Settings {
     pub style_version: u32,
 }
 
+/// "Pop up on mouseover" is switched off for now: the dock ignores
+/// [Settings::popup_on_mouseover] and the settings window greys it out.
+/// Set this back to true to bring the feature back.
+pub const POPUP_ON_MOUSEOVER_AVAILABLE: bool = false;
+
 /// Current look version; see [Settings::apply_classic_look].
 pub const STYLE_VERSION: u32 = 2;
 
@@ -351,7 +356,7 @@ impl Default for Settings {
             autohide: false,
             autohide_ms: 222,
             hide_delay_ms: 600,
-            popup_on_mouseover: true,
+            popup_on_mouseover: false,
             popup_delay_ms: 207,
             style_version: STYLE_VERSION,
         }
