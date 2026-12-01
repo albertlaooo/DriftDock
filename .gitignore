@@ -1,0 +1,16 @@
+/target
+
+# Files left by the Craft Anything builder and its agent sessions
+/agent-session.jsonl
+/build-activity.log
+/craft.json
+/feed.json
+/usage.json
+/inbox/
+/pinned/
+/checks/
+/capture/
+/investigation.cany/
+
+# Reference screenshots used while building (not part of the program)
+/reference/

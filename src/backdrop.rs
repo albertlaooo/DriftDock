@@ -1,0 +1,189 @@
+//! A click-through window that sits right behind the dock's shelf and blurs
+//! whatever is under it, like frosted glass. It draws through Windows'
+//! compositor: a "host backdrop" blur (the one Windows' own acrylic uses),
+//! clipped to a smooth rounded rectangle that follows the shelf as it grows
+//! and moves. The shelf's tint and rim are drawn on top by the dock window,
+//! so the two read as one piece of glass.
+
+use windows::Foundation::Numerics::Vector2;
+use windows::System::DispatcherQueueController;
+use windows::UI::Composition::Desktop::DesktopWindowTarget;
+use windows::UI::Composition::{Compositor, CompositionRoundedRectangleGeometry, SpriteVisual};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute};
+use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
+use windows::Win32::System::WinRT::{
+    CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, HTTRANSPARENT, HWND_BOTTOM, SW_HIDE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WM_NCHITTEST, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+};
+use windows::core::{Interface, PCWSTR, w};
+
+pub const CLASS: PCWSTR = w!("DriftDockBackdrop");
+
+/// Clicks go straight through to the dock (or whatever is underneath).
+pub extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if msg == WM_NCHITTEST {
+        return LRESULT(HTTRANSPARENT as isize);
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+pub struct Backdrop {
+    hwnd: HWND,
+    /// The window it sits behind.
+    dock: HWND,
+    /// Where it is now (screen pixels) and its corner radius, or None while hidden.
+    placed: Option<(RECT, i32)>,
+    /// The rounded shape the blur is clipped to.
+    shape: CompositionRoundedRectangleGeometry,
+    // Kept alive for as long as the blur shows.
+    _visual: SpriteVisual,
+    _target: DesktopWindowTarget,
+    _compositor: Compositor,
+    _queue: DispatcherQueueController,
+}
+
+impl Backdrop {
+    pub fn new(instance: HINSTANCE, dock: HWND) -> Option<Backdrop> {
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                CLASS,
+                w!(""),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                instance,
+                None,
+            )
+            .ok()?
+        };
+        match Self::compose(hwnd) {
+            Some((queue, compositor, target, visual, shape)) => Some(Backdrop {
+                hwnd,
+                dock,
+                placed: None,
+                shape,
+                _visual: visual,
+                _target: target,
+                _compositor: compositor,
+                _queue: queue,
+            }),
+            None => {
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+                None
+            }
+        }
+    }
+
+    /// Sets up the window's compositor content: one visual filled with the
+    /// blurred backdrop, clipped to a rounded rectangle.
+    #[allow(clippy::type_complexity)]
+    fn compose(
+        hwnd: HWND,
+    ) -> Option<(
+        DispatcherQueueController,
+        Compositor,
+        DesktopWindowTarget,
+        SpriteVisual,
+        CompositionRoundedRectangleGeometry,
+    )> {
+        // Windows 11 only lets a window's backdrop brush see what's behind it
+        // when the window asks for that; otherwise it shows black.
+        let on: windows::Win32::Foundation::BOOL = true.into();
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_HOSTBACKDROPBRUSH,
+                &on as *const _ as *const core::ffi::c_void,
+                size_of::<windows::Win32::Foundation::BOOL>() as u32,
+            );
+        }
+        // The compositor needs a dispatcher queue on this (the window's) thread.
+        let queue = unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_STA,
+            })
+        }
+        .ok()?;
+        let compositor = Compositor::new().ok()?;
+        let interop: ICompositorDesktopInterop = compositor.cast().ok()?;
+        let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, false) }.ok()?;
+        let visual = compositor.CreateSpriteVisual().ok()?;
+        visual.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 }).ok()?;
+        let brush = compositor.CreateHostBackdropBrush().ok()?;
+        visual.SetBrush(&brush).ok()?;
+        let shape = compositor.CreateRoundedRectangleGeometry().ok()?;
+        let clip = compositor.CreateGeometricClipWithGeometry(&shape).ok()?;
+        visual.SetClip(&clip).ok()?;
+        target.SetRoot(&visual).ok()?;
+        Some((queue, compositor, target, visual, shape))
+    }
+
+    /// Puts the blur at `area` (screen pixels, corner radius), right behind
+    /// the dock, or hides it with None.
+    pub fn place(&mut self, area: Option<(RECT, i32)>) {
+        let Some((r, radius)) = area.filter(|(r, _)| r.right > r.left && r.bottom > r.top) else {
+            if self.placed.take().is_some() {
+                unsafe {
+                    let _ = ShowWindow(self.hwnd, SW_HIDE);
+                }
+            }
+            return;
+        };
+        if self.placed.is_some_and(|(old, rad)| old == r && rad == radius) {
+            return;
+        }
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let _ = self.shape.SetSize(Vector2 { X: w as f32, Y: h as f32 });
+        let _ = self.shape.SetCornerRadius(Vector2 { X: radius as f32, Y: radius as f32 });
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, self.dock, r.left, r.top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+        self.placed = Some((r, radius));
+    }
+
+    /// The blur's window while it shows.
+    pub fn shown(&self) -> Option<HWND> {
+        self.placed.map(|_| self.hwnd)
+    }
+
+    /// Down to the very bottom of the stacking order, ahead of the dock
+    /// going there, so the dock never passes below it. (Below the dock,
+    /// the blur would pick up the dock's own glass and show it twice.)
+    pub fn sink(&self) {
+        if self.placed.is_some() {
+            unsafe {
+                let _ = SetWindowPos(self.hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+    }
+}
+
+/// Puts the blur window `blur` right behind the dock, after the dock moved
+/// in the stacking order.
+pub fn restack(blur: HWND, dock: HWND) {
+    unsafe {
+        let _ = SetWindowPos(blur, dock, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+impl Drop for Backdrop {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}
