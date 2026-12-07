@@ -39,7 +39,8 @@ use driftdock::theme::{self, Rgba, Theme};
 use driftdock::{autostart, folders, fonts, ipc, monitors, update};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    FindWindowW, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MessageBoxW, SW_RESTORE,
+    SetForegroundWindow, ShowWindow,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -183,7 +184,8 @@ fn main() -> eframe::Result {
         viewport,
         ..Default::default()
     };
-    eframe::run_native(
+    let quiet = shot.is_some();
+    let result = eframe::run_native(
         &title,
         options,
         Box::new(move |cc| {
@@ -200,7 +202,23 @@ fn main() -> eframe::Result {
             app.shot_scroll = scroll;
             Ok(Box::new(app))
         }),
-    )
+    );
+    // There's no console to print to, so without this a window that can't be
+    // made (no OpenGL 2, as in some virtual machines) would just never appear.
+    if let Err(e) = &result
+        && !quiet
+    {
+        let text = format!("The settings window couldn't open.\n\n{e}");
+        unsafe {
+            MessageBoxW(
+                None,
+                &HSTRING::from(text),
+                &HSTRING::from("DriftDock"),
+                MB_OK | MB_ICONWARNING | MB_SETFOREGROUND,
+            );
+        }
+    }
+    result
 }
 
 /// Saves an egui screenshot as a PNG.

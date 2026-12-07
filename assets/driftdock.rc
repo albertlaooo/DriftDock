@@ -1,3 +1,0 @@
-// The program icon, embedded in both driftdock.exe and driftdock-settings.exe.
-// ID 1 is what Explorer shows and what the code loads with LoadIconW.
-1 ICON "driftdock.ico"

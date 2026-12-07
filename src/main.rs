@@ -1757,7 +1757,41 @@ fn run_settings(args: &[String]) {
     };
     if let Err(err) = std::process::Command::new(&exe).args(args).spawn() {
         eprintln!("could not start {}: {err}", exe.display());
+        let text = settings_error(&exe, &err);
+        // On its own thread, so the dock keeps working while it's open.
+        std::thread::spawn(move || unsafe {
+            MessageBoxW(
+                None,
+                &HSTRING::from(text),
+                w!("DriftDock"),
+                MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND,
+            );
+        });
     }
+}
+
+/// Says why the settings program didn't start. Windows can refuse it even
+/// though the dock itself runs: Smart App Control and antivirus programs judge
+/// each program file separately.
+fn settings_error(exe: &std::path::Path, err: &std::io::Error) -> String {
+    let why = match err.raw_os_error() {
+        // ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION and _REPUTATION_*.
+        Some(4551 | 4556..=4559 | 4580..=4582) => {
+            "Windows blocked it. Smart App Control, or a policy on this PC, doesn't allow \
+             programs it doesn't recognise."
+        }
+        // ERROR_ACCESS_DISABLED_BY_POLICY
+        Some(1260) => "A policy on this PC blocks it.",
+        // ERROR_VIRUS_INFECTED, ERROR_VIRUS_DELETED
+        Some(225 | 226) => "Your antivirus program blocked it.",
+        // ERROR_FILE_NOT_FOUND
+        Some(2) => {
+            "The file is missing. An antivirus program may have removed it; installing \
+             DriftDock again puts it back."
+        }
+        _ => "Windows couldn't start it.",
+    };
+    format!("Dock Settings couldn't open.\n\n{why}\n\n{}\n{err}", exe.display())
 }
 
 struct MenuInfo {

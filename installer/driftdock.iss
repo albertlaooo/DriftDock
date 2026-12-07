@@ -9,6 +9,9 @@
 ; existing copy: the dock's "Install version X" runs it with /SILENT, and it
 ; closes the dock, replaces the files and starts the dock again.
 ; Settings in %APPDATA%\DriftDock are left alone by install, update and uninstall.
+;
+; With /DSigned it packs programs and an uninstaller that were signed
+; beforehand (see build.ps1). The installer itself is signed afterwards.
 
 #ifndef AppVersion
   #error Pass the version: iscc /DAppVersion=x.y.z driftdock.iss (or use build.ps1)
@@ -25,6 +28,11 @@
 #define DockExe "driftdock.exe"
 #define SettingsExe "driftdock-settings.exe"
 #define Bin "..\target\dist\release"
+#ifdef Signed
+  #define ExeDir "..\target\signing\signed"
+#else
+  #define ExeDir Bin
+#endif
 ; Also in src\bin\driftdock-settings.rs (KOFI_URL).
 #define KofiUrl "https://ko-fi.com/albertlaooo"
 
@@ -39,6 +47,8 @@ AppPublisherURL=https://github.com/albertlaooo/DriftDock
 AppUpdatesURL=https://github.com/albertlaooo/DriftDock/releases
 VersionInfoVersion={#FileVersion}
 VersionInfoProductName={#AppName}
+; The same text as in the programs, "-alpha" and all: SignPath compares them.
+VersionInfoProductTextVersion={#AppVersion}
 VersionInfoDescription={#AppName} installer
 PrivilegesRequired=lowest
 DefaultDirName={autopf}\{#AppName}
@@ -53,6 +63,10 @@ MinVersion=10.0
 WizardStyle=modern
 Compression=lzma2/max
 SolidCompression=yes
+#ifdef Signed
+SignedUninstaller=yes
+SignedUninstallerDir=..\target\signing\uninstaller
+#endif
 OutputDir=..\target\installer
 OutputBaseFilename={#AppName}-{#AppVersion}-setup
 ; The dock is closed by the [Code] below; Restart Manager is the fallback.
@@ -66,12 +80,12 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 ; These two are only offered on a fresh install, so an update doesn't undo
 ; what the user later chose in the settings window.
 Name: "autostart"; Description: "Run at startup"; Check: not IsUpgrade
-Name: "checkupdates"; Description: "Check for updates automatically"; Check: not IsUpgrade
+Name: "checkupdates"; Description: "Check for updates automatically (asks GitHub once a day)"; Check: not IsUpgrade
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "{#Bin}\{#DockExe}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Bin}\{#SettingsExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ExeDir}\{#DockExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ExeDir}\{#SettingsExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

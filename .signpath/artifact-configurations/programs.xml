@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Slug "programs": the two programs and the uninstaller, signed before they
+     are packed. SignPath keeps its own copy; paste changes there too. -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file-set product-name="DriftDock" product-version="${version}">
+      <include path="driftdock.exe" />
+      <include path="driftdock-settings.exe" />
+      <include path="uninstaller.exe" />
+      <for-each>
+        <authenticode-sign />
+      </for-each>
+    </pe-file-set>
+  </zip-file>
+</artifact-configuration>

@@ -49,6 +49,19 @@ To uninstall, use **Windows Settings › Apps**. Your settings are kept.
 
 > **Requirements:** Windows 10 or Windows 11 (64-bit).
 
+### "Windows protected your PC"
+
+DriftDock isn't [code-signed](#code-signing-policy) yet, so Windows doesn't know who published it and may warn you when you download or run the installer.
+Only download it from the [releases page](https://github.com/albertlaooo/DriftDock/releases). To check your copy, compare its SHA-256 with the one shown there:
+
+```powershell
+Get-FileHash .\DriftDock-<version>-setup.exe
+```
+
+If they match and you want to go on, choose **More info › Run anyway**.
+
+On Windows 11, **Smart App Control** can also block unsigned programs, with no "Run anyway". It checks each program separately, so the dock can work while **Dock Settings** is blocked. There's no safe way around that until DriftDock is signed.
+
 ## Usage
 
 | Action | What it does |
@@ -89,6 +102,23 @@ cargo build --release
 ```
 
 This builds `driftdock.exe` (the dock) and `driftdock-settings.exe` (the settings window). Keep them in the same folder.
+
+## Code signing policy
+
+DriftDock is applying to the SignPath Foundation for code signing. Releases published so far are **not signed**. Once it's accepted, the following applies to signed releases:
+
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- **Committers and reviewers:** [Albert Lao](https://github.com/albertlaooo)
+- **Approvers:** [Albert Lao](https://github.com/albertlaooo)
+
+Signed files are built from this repository by the [Build workflow](.github/workflows/build.yml) on GitHub's own machines, and each release is approved by hand before it's signed.
+
+### Privacy policy
+
+DriftDock has no accounts, ads, analytics or telemetry. It will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it, with one exception you can turn off:
+
+- **Update checks:** shortly after it starts and then once a day, the dock asks GitHub for the list of DriftDock releases. GitHub sees your IP address and your DriftDock version, as covered by [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement). An update is only downloaded if you choose to install it. Untick **Check for updates automatically** in the installer, or turn it off later in **Dock Settings › General**.
 
 ## Contributing
 

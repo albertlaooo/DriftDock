@@ -7,6 +7,16 @@
 # installer attached. Versions with a "-" suffix (like 0.2.0-beta) are marked
 # as pre-releases: the dock's update check offers those only to copies that
 # are pre-releases themselves.
+#
+# Signing (SignPath) is on once the repository has:
+#   variable SIGNPATH_ORGANIZATION_ID   the organization ID from SignPath
+#   secret   SIGNPATH_API_TOKEN         a token that may submit signing requests
+# In SignPath, the project's slug is "driftdock", with the signing policies
+# "test-signing" and "release-signing" and the two artifact configurations in
+# .signpath/artifact-configurations. A release waits for two approvals there:
+# first the programs, then the installer. Other builds use the test
+# certificate, which Windows doesn't trust. Without the variable, nothing is
+# signed.
 
 name: Build
 
@@ -24,6 +34,9 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+      POLICY: ${{ inputs.release && 'release-signing' || 'test-signing' }}
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -53,8 +66,84 @@ jobs:
           }
 
       - name: Build installer
+        if: env.SIGN != 'true'
         shell: pwsh
         run: ./installer/build.ps1
+
+      - name: Build programs to sign
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: ./installer/build.ps1 -Step Programs
+
+      - name: Upload unsigned programs
+        if: env.SIGN == 'true'
+        id: unsigned-programs
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-programs
+          path: target/signing/unsigned/*.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign programs
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: driftdock
+          signing-policy-slug: ${{ env.POLICY }}
+          artifact-configuration-slug: programs
+          github-artifact-id: ${{ steps.unsigned-programs.outputs.artifact-id }}
+          parameters: |
+            version: "${{ steps.version.outputs.version }}"
+          # Two hours to approve it.
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: target/signing/signed
+
+      - name: Build installer from signed programs
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: ./installer/build.ps1 -Step Installer
+
+      - name: Upload unsigned installer
+        if: env.SIGN == 'true'
+        id: unsigned-installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-installer
+          path: target/installer/DriftDock-${{ steps.version.outputs.version }}-setup.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign installer
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: driftdock
+          signing-policy-slug: ${{ env.POLICY }}
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.unsigned-installer.outputs.artifact-id }}
+          parameters: |
+            version: "${{ steps.version.outputs.version }}"
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: target/signing/installer
+
+      - name: Use the signed installer
+        if: env.SIGN == 'true'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          $name = "DriftDock-$env:VERSION-setup.exe"
+          $signature = Get-AuthenticodeSignature "target/signing/installer/$name"
+          "$name`: $($signature.Status), $($signature.SignerCertificate.Subject)"
+          if ($signature.Status -in 'NotSigned', 'HashMismatch') { throw 'The installer is not signed properly' }
+          if ($env:RELEASE -eq 'true' -and $signature.Status -ne 'Valid') { throw 'Windows does not trust the signature' }
+          Copy-Item "target/signing/installer/$name" "target/installer/$name" -Force
 
       - uses: actions/upload-artifact@v4
         with:
@@ -71,8 +160,9 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          # Only this one: a signed build uploads unsigned files too.
+          name: DriftDock-${{ needs.build.outputs.version }}-setup
           path: dist
-          merge-multiple: true
 
       - name: Publish release
         env:
