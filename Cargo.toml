@@ -1,6 +1,6 @@
 [package]
 name = "driftdock"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 description = "A lightweight, zooming app dock for Windows, written in Rust"
 license = "MIT"

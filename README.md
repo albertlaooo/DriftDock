@@ -24,7 +24,7 @@ Fast, small and written in Rust.
 ## Features
 
 - **Smooth zoom:** icons grow under the mouse with Bubble, Plateau or Flat zoom, a single-icon zoom, a lift, or no effect at all.
-- **Themes:** Default, Crystal, Frosted Glass, Glass Dark, Glass Light, Midnight Blue, Flat Black, Neon, Invisible, or your own colours.
+- **Themes:** Default, Crystal, Smoked Glass, Frosted Glass, Glass Dark, Glass Light, Midnight Blue, Flat Black, Neon, Invisible, or your own colours.
 - **Folders as stacks:** a folder on the dock opens its contents as a grid, a list or a fan.
 - **Drag and drop:** drop files on the dock to add them, drag icons to reorder them, and drag one off to remove it.
 - **Running apps:** indicators show what's open, and clicking an open app can switch to it instead of starting a new copy.

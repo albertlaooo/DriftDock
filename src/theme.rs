@@ -166,6 +166,32 @@ fn mac_style() -> Theme {
     }
 }
 
+/// A pill of dark smoked glass (#1C1C1E) that blurs the wallpaper, a faint
+/// bright rim, no shadow, short white separators, white running marks and
+/// dark label bubbles.
+fn smoked_glass() -> Theme {
+    Theme {
+        shelf_far: [34, 34, 38, 125],
+        shelf_near: [28, 28, 30, 140],
+        border: [255, 255, 255, 46],
+        border_width: 1.0,
+        // Clamped to half the shelf's height when drawn, so this is a pill.
+        radius: 1.0,
+        separator: [255, 255, 255, 56],
+        glow: [255, 255, 255, 100],
+        label_bg: [28, 28, 30, 225],
+        label_border: [255, 255, 255, 26],
+        indicator: [255, 255, 255, 215],
+        popup_bg: [28, 28, 30, 240],
+        popup_text: [255, 255, 255, 240],
+        popup_highlight: [255, 255, 255, 26],
+        shadow: [0, 0, 0, 0],
+        shadow_size: 0.0,
+        blur: true,
+        short_separator: true,
+    }
+}
+
 /// Pale see-through glass with a bright rim.
 fn frosted_glass() -> Theme {
     Theme {
@@ -208,6 +234,7 @@ pub fn builtins() -> Vec<(&'static str, Theme)> {
     vec![
         (DEFAULT, mac_style()),
         (CRYSTAL, crystal()),
+        ("Smoked Glass", smoked_glass()),
         ("Frosted Glass", frosted_glass()),
         ("Glass Dark", glass_dark()),
         (

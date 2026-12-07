@@ -174,6 +174,9 @@ pub struct Dock {
     last_u: f32,
     /// 0 = resting, 1 = fully hovered.
     hover: f32,
+    /// How fast `hover` is changing (per second), so the zoom keeps its
+    /// momentum when the mouse leaves halfway in and doesn't jerk around.
+    hover_vel: f32,
     /// Per-item hover for single-icon zoom and lift.
     item_hover: Vec<f32>,
     click: Option<(usize, Instant)>,
@@ -249,6 +252,7 @@ impl Dock {
             mouse: None,
             last_u: 0.0,
             hover: 0.0,
+            hover_vel: 0.0,
             item_hover: Vec::new(),
             click: None,
             font: None,
@@ -698,6 +702,7 @@ impl Dock {
             (h - t).abs() > f32::EPSILON
         });
         (self.hover - self.hover_target()).abs() > f32::EPSILON
+            || self.hover_vel != 0.0
             || (self.reveal - self.reveal_target()).abs() > f32::EPSILON
             || self.click.is_some()
             || items_moving
@@ -707,7 +712,7 @@ impl Dock {
 
     pub fn tick(&mut self, dt: f32) {
         let speed = self.hover_speed();
-        self.hover = approach(self.hover, self.hover_target(), speed * dt);
+        (self.hover, self.hover_vel) = spring(self.hover, self.hover_vel, self.hover_target(), speed, dt);
         self.reveal = approach(self.reveal, self.reveal_target(), self.reveal_speed() * dt);
         let target = self.item_hover_target();
         for (i, h) in self.item_hover.iter_mut().enumerate() {
@@ -738,7 +743,8 @@ impl Dock {
         let glass = self.glass?;
         let rim = (self.theme.border_width * self.scale).max(1.0);
         let r = Rect::from_ltrb(glass.left() + rim, glass.top() + rim, glass.right() - rim, glass.bottom() - rim)?;
-        let radius = (self.base() * self.theme.radius - rim).max(0.0);
+        // Clamped like the shelf's own outline, so a pill theme blurs a pill.
+        let radius = (self.base() * self.theme.radius - rim).min(r.width() / 2.0).min(r.height() / 2.0).max(0.0);
         Some((r, radius))
     }
 
@@ -1866,6 +1872,35 @@ fn approach(value: f32, target: f32, step: f32) -> f32 {
     }
 }
 
+/// One step of a critically damped spring pulling `value` (0..1) toward
+/// `target`: it starts gently, never overshoots on its own, and keeps its
+/// velocity when the target flips halfway, so a quick in-and-out of the
+/// mouse eases round instead of reversing with a jolt. `speed` is 1 / the
+/// time it should take (it's ~98% there by then). Solved exactly, so it's
+/// smooth whatever the frame time. Returns the new value and velocity.
+fn spring(value: f32, vel: f32, target: f32, speed: f32, dt: f32) -> (f32, f32) {
+    if !speed.is_finite() {
+        return (target, 0.0);
+    }
+    // (1 + wt)e^-wt falls to 2% at wt ≈ 5.8.
+    let w = 5.8 * speed;
+    let e0 = value - target;
+    let c = vel + w * e0;
+    let decay = (-w * dt.max(0.0)).exp();
+    let e = (e0 + c * dt) * decay;
+    let v = (vel - w * c * dt) * decay;
+    let x = target + e;
+    // Settled, or pushed past an end by leftover speed: stop there.
+    // (0.4% of the zoom is well under a pixel.)
+    if e.abs() < 4e-3 && v.abs() < 5e-2 {
+        return (target, 0.0);
+    }
+    if !(0.0..=1.0).contains(&x) {
+        return (x.clamp(0.0, 1.0), 0.0);
+    }
+    (x, v)
+}
+
 pub fn smoothstep(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
@@ -2005,4 +2040,47 @@ pub fn rounded_rect(r: Rect, radius: f32) -> Option<Path> {
     pb.quad_to(l, t, l + rad, t);
     pb.close();
     pb.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::spring;
+
+    fn run(mut x: f32, mut v: f32, target: f32, frames: usize, dt: f32) -> (f32, f32) {
+        for _ in 0..frames {
+            (x, v) = spring(x, v, target, 5.0, dt);
+        }
+        (x, v)
+    }
+
+    #[test]
+    fn the_zoom_opens_smoothly_and_settles_on_time() {
+        // 200 ms zoom at 144 Hz: rises steadily, never past 1, done by 0.3 s.
+        let (mut x, mut v, mut last) = (0.0f32, 0.0f32, 0.0f32);
+        for _ in 0..44 {
+            (x, v) = spring(x, v, 1.0, 5.0, 1.0 / 144.0);
+            assert!(x >= last && x <= 1.0);
+            last = x;
+        }
+        assert_eq!((x, v), (1.0, 0.0));
+    }
+
+    #[test]
+    fn the_frame_rate_does_not_change_the_motion() {
+        let (a, _) = run(0.0, 0.0, 1.0, 6, 1.0 / 60.0);
+        let (b, _) = run(0.0, 0.0, 1.0, 24, 1.0 / 240.0);
+        assert!((a - b).abs() < 1e-3, "{a} vs {b}");
+    }
+
+    #[test]
+    fn leaving_halfway_in_turns_round_without_a_jump() {
+        let (x, v) = run(0.0, 0.0, 1.0, 10, 1.0 / 144.0);
+        assert!(v > 0.0);
+        let (x2, v2) = spring(x, v, 0.0, 5.0, 1.0 / 144.0);
+        // Still carried a little further up by its momentum, then back down.
+        assert!(x2 >= x && (x2 - x) < 0.05);
+        assert!(v2 < v);
+        let (end, vel) = run(x2, v2, 0.0, 200, 1.0 / 144.0);
+        assert_eq!((end, vel), (0.0, 0.0));
+    }
 }

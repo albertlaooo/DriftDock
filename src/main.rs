@@ -514,6 +514,9 @@ impl App {
             (a, 0, b.saturating_sub(a).max(1), h)
         };
         self.last_area = area;
+        // The blur's new shape first, so it goes to the compositor with this
+        // frame of the shelf rather than after it.
+        self.update_backdrop();
         let pos = self.window_pos();
         if let Err(err) = self.surface.present(self.hwnd, &self.canvas, pos, area) {
             eprintln!("UpdateLayeredWindow failed: {err}");
@@ -529,7 +532,6 @@ impl App {
             }
         });
         self.update_ghost();
-        self.update_backdrop();
         self.send_jobs();
     }
 
@@ -543,19 +545,19 @@ impl App {
             self.backdrop = backdrop::Backdrop::new(self.instance, self.hwnd);
         }
         let origin = self.window_pos();
-        let screen = area.map(|(r, radius)| {
-            (
-                RECT {
-                    left: origin.x + r.left().round() as i32,
-                    top: origin.y + r.top().round() as i32,
-                    right: origin.x + r.right().round() as i32,
-                    bottom: origin.y + r.bottom().round() as i32,
-                },
-                radius.round() as i32,
-            )
+        let (w, h) = self.dock.window_size();
+        let at = area.map(|(r, radius)| backdrop::Placement {
+            window: RECT {
+                left: origin.x,
+                top: origin.y,
+                right: origin.x + w as i32,
+                bottom: origin.y + h as i32,
+            },
+            shape: [r.left(), r.top(), r.width(), r.height()],
+            radius,
         });
         if let Some(backdrop) = self.backdrop.as_mut() {
-            backdrop.place(screen);
+            backdrop.place(at);
         }
         let shown = self.backdrop.as_ref().and_then(|b| b.shown()).unwrap_or_default();
         BLUR_HWND.with(|b| b.set(shown));

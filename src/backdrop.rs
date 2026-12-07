@@ -32,13 +32,23 @@ pub extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
+/// Where the blur goes: its window (screen pixels, the dock window's own
+/// rectangle) and the rounded shape inside it (x, y, width, height in window
+/// pixels, and the corner radius).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    pub window: RECT,
+    pub shape: [f32; 4],
+    pub radius: f32,
+}
+
 pub struct Backdrop {
     hwnd: HWND,
     instance: HINSTANCE,
     /// The window it sits behind.
     dock: HWND,
-    /// Where it is now (screen pixels) and its corner radius, or None while hidden.
-    placed: Option<(RECT, i32)>,
+    /// Where it is now, or None while hidden.
+    placed: Option<Placement>,
     /// The rounded shape the blur is clipped to.
     shape: CompositionRoundedRectangleGeometry,
     // Kept alive for as long as the blur shows.
@@ -162,10 +172,17 @@ impl Backdrop {
         true
     }
 
-    /// Puts the blur at `area` (screen pixels, corner radius), right behind
-    /// the dock, or hides it with None.
-    pub fn place(&mut self, area: Option<(RECT, i32)>) {
-        let Some((r, radius)) = area.filter(|(r, _)| r.right > r.left && r.bottom > r.top) else {
+    /// Puts the blur right behind the dock, or hides it with None.
+    ///
+    /// The blur's window covers the dock's whole window and stays put; only
+    /// the rounded clip inside it follows the shelf. Moving or resizing the
+    /// window every frame of a zoom let the blur land a frame apart from the
+    /// shelf (two windows, two trips through the compositor), so the glass
+    /// wobbled; a clip change is a cheap compositor property instead.
+    pub fn place(&mut self, at: Option<Placement>) {
+        let Some(p) = at.filter(|p| {
+            p.window.right > p.window.left && p.window.bottom > p.window.top && p.shape[2] > 0.0 && p.shape[3] > 0.0
+        }) else {
             if self.placed.take().is_some() {
                 unsafe {
                     let _ = ShowWindow(self.hwnd, SW_HIDE);
@@ -173,16 +190,33 @@ impl Backdrop {
             }
             return;
         };
-        if self.placed.is_some_and(|(old, rad)| old == r && rad == radius) {
+        let old = self.placed;
+        if old == Some(p) {
             return;
         }
-        let (w, h) = (r.right - r.left, r.bottom - r.top);
-        let _ = self.shape.SetSize(Vector2 { X: w as f32, Y: h as f32 });
-        let _ = self.shape.SetCornerRadius(Vector2 { X: radius as f32, Y: radius as f32 });
-        unsafe {
-            let _ = SetWindowPos(self.hwnd, self.dock, r.left, r.top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        if old.map(|o| o.shape) != Some(p.shape) {
+            let [x, y, w, h] = p.shape;
+            let _ = self.shape.SetOffset(Vector2 { X: x, Y: y });
+            let _ = self.shape.SetSize(Vector2 { X: w, Y: h });
         }
-        self.placed = Some((r, radius));
+        if old.map(|o| o.radius) != Some(p.radius) {
+            let _ = self.shape.SetCornerRadius(Vector2 { X: p.radius, Y: p.radius });
+        }
+        if old.map(|o| o.window) != Some(p.window) {
+            let r = p.window;
+            unsafe {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    self.dock,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
+        }
+        self.placed = Some(p);
     }
 
     /// The blur's window while it shows.
