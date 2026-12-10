@@ -9,22 +9,25 @@ use windows::Foundation::Numerics::Vector2;
 use windows::System::DispatcherQueueController;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{Compositor, CompositionRoundedRectangleGeometry, SpriteVisual};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute};
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::System::WinRT::{
     CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, HTTRANSPARENT, HWND_BOTTOM, SW_HIDE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WM_NCHITTEST, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, HTTRANSPARENT, HWND_BOTTOM, LWA_ALPHA, SW_HIDE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
+    WM_NCHITTEST, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    WS_POPUP,
 };
 use windows::core::{Interface, PCWSTR, w};
 
 pub const CLASS: PCWSTR = w!("DriftDockBackdrop");
 
-/// Clicks go straight through to the dock (or whatever is underneath).
+/// Clicks go straight through to the dock. (HTTRANSPARENT alone only passes
+/// them to this thread's windows; WS_EX_LAYERED | WS_EX_TRANSPARENT is what
+/// lets them reach the desktop and other programs underneath.)
 pub extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_NCHITTEST {
         return LRESULT(HTTRANSPARENT as isize);
@@ -93,9 +96,13 @@ impl Backdrop {
         instance: HINSTANCE,
         compositor: &Compositor,
     ) -> Option<(HWND, DesktopWindowTarget, SpriteVisual, CompositionRoundedRectangleGeometry)> {
+        // The window covers the dock's whole window, far past the shelf, so it
+        // must be invisible to the mouse everywhere: layered and transparent
+        // together. Without WS_EX_LAYERED it swallowed clicks and drags meant
+        // for the desktop around the dock.
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 CLASS,
                 w!(""),
                 WS_POPUP,
@@ -110,6 +117,10 @@ impl Backdrop {
             )
             .ok()?
         };
+        // A layered window shows nothing until it's given an opacity.
+        unsafe {
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+        }
         match Self::compose(hwnd, compositor) {
             Some((target, visual, shape)) => Some((hwnd, target, visual, shape)),
             None => {
