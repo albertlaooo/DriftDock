@@ -6,7 +6,7 @@
 //! `draw`. Windows draws the frame round it, given the settings window's
 //! border colour as each menu window opens.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -20,15 +20,16 @@ use windows::Win32::Graphics::Gdi::{
     GetStockObject, GetTextExtentPoint32W, GetWindowDC, HBRUSH, HDC, HFONT, HGDIOBJ, NULL_PEN, ReleaseDC,
     RestoreDC, RoundRect, SaveDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_SELECTED, ODT_MENU};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CWPRETSTRUCT, CallNextHookEx, CreatePopupMenu, DestroyMenu, GetClassNameW, GetClientRect,
+    AppendMenuW, CWPRETSTRUCT, CallNextHookEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, GetClassNameW, GetClientRect,
     GetCursorPos, GetWindowRect, HMENU, PRF_NONCLIENT, WM_NCDESTROY, WM_NCPAINT, WM_PRINT,
     MENU_ITEM_FLAGS, MENUINFO, MF_OWNERDRAW, MF_POPUP, MF_SEPARATOR, MIM_BACKGROUND, NONCLIENTMETRICSW,
     SPI_GETNONCLIENTMETRICS, SetForegroundWindow, SetMenuInfo, SetWindowsHookExW, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TrackPopupMenu, UnhookWindowsHookEx, WH_CALLWNDPROCRET, WM_CREATE,
+    RegisterClassW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, TrackPopupMenu, UnhookWindowsHookEx,
+    WH_CALLWNDPROCRET, WM_CREATE, WM_DRAWITEM, WM_MEASUREITEM, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCSTR, PCWSTR, w};
 
@@ -178,6 +179,39 @@ impl Menu {
             ENTRIES.with(|e| e.borrow_mut().clear());
             cmd.0 as usize
         }
+    }
+}
+
+thread_local! {
+    static HOST: Cell<HWND> = Cell::new(HWND::default());
+}
+
+/// An invisible window, at the cursor, to show menus for the dock. (At the
+/// cursor so it takes that monitor's scale.)
+pub fn host() -> Option<HWND> {
+    extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        match msg {
+            WM_MEASUREITEM if measure(hwnd, lparam) => LRESULT(1),
+            WM_DRAWITEM if draw(lparam) => LRESULT(1),
+            _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        }
+    }
+    const CLASS: PCWSTR = w!("DriftDockMenuHost");
+    unsafe {
+        if HOST.get().is_invalid() {
+            let instance = GetModuleHandleW(None).ok()?.into();
+            RegisterClassW(&WNDCLASSW {
+                hInstance: instance,
+                lpszClassName: CLASS,
+                lpfnWndProc: Some(wndproc),
+                ..Default::default()
+            });
+            HOST.set(CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, w!(""), WS_POPUP, 0, 0, 0, 0, None, None, instance, None).ok()?);
+        }
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetWindowPos(HOST.get(), None, pt.x, pt.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        Some(HOST.get())
     }
 }
 

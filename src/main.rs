@@ -26,7 +26,7 @@ use driftdock::config::{
 use driftdock::{ipc, monitors};
 use tiny_skia::{Pixmap, Rect};
 use windows::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, POINTL, RECT,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, POINTL, RECT,
     WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject, HBRUSH, HMONITOR};
@@ -70,7 +70,7 @@ const MK_LBUTTON: usize = 0x0001;
 
 const TIMER_ID: usize = 1;
 const FRAME_MS: u32 = 15;
-/// Checks the cursor (auto-hide, pop up on mouseover) and Show Desktop this often...
+/// Checks the cursor (auto-hide, pop up on mouseover) and the desktop this often...
 const POLL_ID: usize = 2;
 const POLL_MS: u32 = 25;
 /// ...and running apps and the Recycle Bin every this many polls (~1.5 s).
@@ -146,11 +146,10 @@ struct App {
     popped: bool,
     /// Popped up and now sliding away before dropping behind windows again.
     dropping: bool,
-    /// Tells when Show Desktop is on.
-    sentinel: Option<show_desktop::Sentinel>,
-    /// The desktop's window while Show Desktop is on, with the dock raised
-    /// above it.
-    raised_desktop: Option<HWND>,
+    /// The desktop's window, while the dock belongs to it.
+    desktop: Option<HWND>,
+    /// Show Desktop was on at the last look.
+    show_desktop: bool,
     edge_since: Option<Instant>,
     away_since: Option<Instant>,
     polls: u32,
@@ -229,6 +228,8 @@ thread_local! {
     static DOCK_HWND: Cell<HWND> = Cell::new(HWND::default());
     /// "Always on bottom": push the dock back down whenever Windows moves it.
     static KEEP_BOTTOM: Cell<bool> = const { Cell::new(false) };
+    /// The dock was asked to close, rather than destroyed by Windows.
+    static QUITTING: Cell<bool> = const { Cell::new(false) };
     /// The blur window behind the shelf while it shows. Kept here so the
     /// window procedure can keep it behind the dock even while the app
     /// state is busy (Windows moves the dock from inside a frame being drawn).
@@ -273,6 +274,14 @@ fn keep_at_bottom(dock: HWND, pos: &mut WINDOWPOS) {
     pos.flags = any_order;
 }
 
+/// Closes the dock for good.
+fn quit(hwnd: HWND) {
+    QUITTING.with(|q| q.set(true));
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+    }
+}
+
 fn main() -> Result<()> {
     PROCESS_START.with(|_| ());
     // `--screenshot <file.png>`: draw about 120 frames, save the dock's
@@ -286,7 +295,7 @@ fn main() -> Result<()> {
     unsafe {
         // One dock at a time, even if "run at startup" and a manual launch
         // overlap. A screenshot run may sit beside the running dock.
-        let _single = if shot.is_none() {
+        let single = if shot.is_none() {
             let single = CreateMutexW(None, true, w!("Local\\DriftDock.Dock"))?;
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 return Ok(());
@@ -399,8 +408,8 @@ fn main() -> Result<()> {
                 press: None,
                 popped: false,
                 dropping: false,
-                sentinel: if shot.is_none() { show_desktop::Sentinel::new(instance) } else { None },
-                raised_desktop: None,
+                desktop: None,
+                show_desktop: false,
                 edge_since: None,
                 away_since: None,
                 polls: SLOW_POLL_EVERY - 1,
@@ -493,6 +502,17 @@ fn main() -> Result<()> {
 
         APP.with(|cell| cell.borrow_mut().take());
         OleUninitialize();
+        // Windows can destroy the dock's window along with the desktop it
+        // belongs to, when Explorer closes. Start again, unless it's the end
+        // of the session.
+        if !QUITTING.with(|q| q.get()) && GetSystemMetrics(SM_SHUTTINGDOWN) == 0 {
+            if let Some(single) = single {
+                let _ = CloseHandle(single);
+            }
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = std::process::Command::new(exe).args(&args[1..]).spawn();
+            }
+        }
     }
     Ok(())
 }
@@ -721,23 +741,11 @@ impl App {
 
     /// Puts the dock on top, among, or below other windows.
     fn apply_layering(&mut self) {
-        let layering = if self.popped {
-            Layering::Top
-        } else {
-            self.dock.config.settings.layering
-        };
-        // Show Desktop covers a dock that isn't always on top. Lift it over
-        // the desktop until that ends.
-        if let Some(desktop) = self.raised_desktop.filter(|_| layering != Layering::Top) {
-            KEEP_BOTTOM.with(|k| k.set(false));
-            show_desktop::raise_over(self.hwnd, desktop);
-            if let Some(blur) = self.backdrop.as_ref().and_then(|b| b.shown()) {
-                backdrop::restack(blur, self.hwnd);
-            }
-            return;
-        }
-        KEEP_BOTTOM.with(|k| k.set(layering == Layering::Bottom));
-        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        let layering = self.layering();
+        self.attach_to_desktop();
+        // Windows has to be free to move the dock along with the desktop.
+        KEEP_BOTTOM.with(|k| k.set(layering == Layering::Bottom && self.desktop.is_none()));
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
         unsafe {
             match layering {
                 Layering::Top => {
@@ -745,6 +753,10 @@ impl App {
                 }
                 Layering::Normal => {
                     let _ = SetWindowPos(self.hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                }
+                Layering::Bottom if let Some(desktop) = self.desktop => {
+                    let _ = SetWindowPos(self.hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                    show_desktop::settle(self.hwnd, desktop);
                 }
                 Layering::Bottom => {
                     // The blur goes down first; the dock then stops just above it.
@@ -761,36 +773,45 @@ impl App {
         }
     }
 
-    /// Keeps the dock in view during Show Desktop, and puts it back after.
-    fn follow_show_desktop(&mut self) {
-        let Some(sentinel) = &self.sentinel else { return };
-        let mut desktop = sentinel.raised_desktop();
-        if desktop.is_some() && self.raised_desktop.is_none() {
-            // The sentinel could have ended up below the desktop some other
-            // way. Sinking it puts that right, but changes nothing during
-            // Show Desktop.
-            sentinel.sink();
-            desktop = sentinel.raised_desktop();
+    /// Where the dock goes among other windows right now.
+    fn layering(&self) -> Layering {
+        if self.popped { Layering::Top } else { self.dock.config.settings.layering }
+    }
+
+    /// Makes the dock and its blur belong to the desktop, so they stay in
+    /// view during Show Desktop. Always on top, they do anyway.
+    fn attach_to_desktop(&mut self) {
+        if self.shot.is_some() {
+            return;
         }
-        let was = std::mem::replace(&mut self.raised_desktop, desktop);
-        match desktop {
-            // Just raised, or something put the dock back below it.
-            Some(d) if was != desktop || show_desktop::is_below(self.hwnd, ipc::DOCK_CLASS, d) => {
-                self.apply_layering();
-            }
-            None if was.is_some() => {
-                if self.dock.config.settings.layering == Layering::Normal && !self.popped {
-                    // Applying "Normal" would put the dock in front of the
-                    // windows that just came back; go behind them instead.
-                    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-                    unsafe {
-                        let _ = SetWindowPos(self.hwnd, HWND_BOTTOM, 0, 0, 0, 0, flags);
-                    }
-                } else {
-                    self.apply_layering();
-                }
-            }
-            _ => {}
+        self.desktop = show_desktop::desktop().filter(|_| self.layering() != Layering::Top);
+        show_desktop::attach(self.hwnd, self.desktop);
+        if let Some(blur) = self.backdrop.as_ref().and_then(|b| b.shown()) {
+            show_desktop::attach(blur, self.desktop);
+        }
+    }
+
+    /// Keeps up with the desktop: Explorer can restart, or move the icons to
+    /// another window, and Show Desktop takes the dock up along with it.
+    fn follow_desktop(&mut self) {
+        let was = self.desktop;
+        self.attach_to_desktop();
+        if self.desktop != was {
+            self.apply_layering();
+        }
+        let Some(desktop) = self.desktop else {
+            self.show_desktop = false;
+            return;
+        };
+        let on = show_desktop::is_on(desktop);
+        // Afterwards the dock can be left in front of the windows that came
+        // back. The slower check catches a change too quick to be seen.
+        let ended = std::mem::replace(&mut self.show_desktop, on) && !on;
+        let astray = self.polls == 0
+            && self.layering() == Layering::Bottom
+            && !show_desktop::sits_on(self.hwnd, desktop);
+        if ended || astray || show_desktop::is_below(self.hwnd, desktop) {
+            show_desktop::settle(self.hwnd, desktop);
         }
     }
 
@@ -857,10 +878,10 @@ impl App {
         self.animate();
     }
 
-    /// Runs every POLL_MS: Show Desktop, the reveal strip, pop up on mouseover,
+    /// Runs every POLL_MS: the desktop, the reveal strip, pop up on mouseover,
     /// and (less often) running apps and the Recycle Bin.
     fn poll(&mut self) {
-        self.follow_show_desktop();
+        self.follow_desktop();
         let mut pt = POINT::default();
         if unsafe { GetCursorPos(&mut pt) }.is_ok() {
             let strip = (3.0 * self.dock.scale).max(4.0) as i32;
@@ -1194,9 +1215,7 @@ fn do_click(hwnd: HWND, click: Option<Click>) {
         }
         Some(Click::RecycleBin) => launch(hwnd, "shell:RecycleBinFolder", "", "", SW_SHOWNORMAL),
         Some(Click::Settings) => open_settings(None),
-        Some(Click::Quit) => unsafe {
-            let _ = DestroyWindow(hwnd);
-        },
+        Some(Click::Quit) => quit(hwnd),
         None => {}
     }
 }
@@ -1360,7 +1379,7 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 })
                 .unwrap_or(false);
                 if shot_done {
-                    let _ = DestroyWindow(hwnd);
+                    quit(hwnd);
                 }
                 LRESULT(0)
             }
@@ -1368,7 +1387,7 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 let done = with_app(|app| app.shot_frame()).unwrap_or(true);
                 if done {
                     let _ = KillTimer(hwnd, SHOT_ID);
-                    let _ = DestroyWindow(hwnd);
+                    quit(hwnd);
                 }
                 LRESULT(0)
             }
@@ -1460,6 +1479,10 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                     }
                     None => {}
                 }
+                LRESULT(0)
+            }
+            WM_CLOSE => {
+                quit(hwnd);
                 LRESULT(0)
             }
             WM_DESTROY => {
@@ -1925,7 +1948,9 @@ fn show_menu(hwnd: HWND, x: f32, y: f32) {
                 menu.submenu("Dock", dock);
             }
         }
-        Some(menu.show(hwnd))
+        // Not shown by the dock itself: that would bring it to the front, and
+        // the desktop it belongs to with it.
+        Some(menu.show(menu::host()?))
     })()
     .unwrap_or(0);
     with_app(|app| {
@@ -2019,9 +2044,7 @@ fn show_menu(hwnd: HWND, x: f32, y: f32) {
                 app.config_changed();
             });
         }
-        CMD_QUIT => unsafe {
-            let _ = DestroyWindow(hwnd);
-        },
+        CMD_QUIT => quit(hwnd),
         c if (CMD_POSITION..CMD_POSITION + Edge::ALL.len()).contains(&c) => {
             with_app(|app| {
                 app.dock.config.settings.position = Edge::ALL[c - CMD_POSITION];
