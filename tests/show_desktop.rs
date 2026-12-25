@@ -202,7 +202,22 @@ fn the_dock_stays_in_view() {
     // A right-click makes a program active; the desktop mustn't come along.
     let mut r = RECT::default();
     unsafe { GetWindowRect(dock, &mut r) }.unwrap();
-    right_click(POINT { x: (r.left + r.right) / 2, y: r.bottom - (r.bottom - r.top) / 4 });
+    let at = POINT { x: (r.left + r.right) / 2, y: r.bottom - (r.bottom - r.top) / 4 };
+    // The build server's own terminal opens anywhere, also over the dock.
+    for _ in 0..5 {
+        let hit = unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) };
+        if hit == dock {
+            break;
+        }
+        let mut class = [0u16; 64];
+        let len = unsafe { GetClassNameW(hit, &mut class) } as usize;
+        say(&format!("{} covers the dock where it's clicked; minimizing it", String::from_utf16_lossy(&class[..len])));
+        unsafe {
+            let _ = ShowWindow(hit, SW_MINIMIZE);
+        }
+        wait(700);
+    }
+    right_click(at);
     wait(800);
     let menu = find(w!("#32768")).is_some_and(|h| unsafe { IsWindowVisible(h) }.as_bool());
     say(&format!("right-click, menu {menu}: {}", describe()));
