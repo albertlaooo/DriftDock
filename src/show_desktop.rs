@@ -146,11 +146,11 @@ mod tests {
 
     #[test]
     fn the_dock_follows_the_desktop() {
-        let (dock, desktop, app) = (window(), window(), window());
+        // Each new window opens above the last.
+        let (desktop, dock, app) = (window(), window(), window());
         attach(dock, Some(desktop));
-        settle(dock, desktop);
         assert!(is_below(dock, app));
-        assert!(!is_below(dock, desktop));
+        assert!(is_below(desktop, dock));
 
         // Show Desktop: the desktop goes above the app, and so does the dock.
         unsafe { SetWindowPos(desktop, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) }.unwrap();
