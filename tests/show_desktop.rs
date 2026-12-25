@@ -118,6 +118,16 @@ impl Drop for Dock {
 fn show_desktop(when: &str, dock: HWND, app: HWND) -> Vec<String> {
     let mut wrong = Vec::new();
     let Some(desktop) = desktop() else { return vec![format!("{when}: no desktop")] };
+    // Attached like the dock, but nothing ever moves it: only Windows can
+    // keep it above the desktop. (The dock could be raising itself, which
+    // Windows allows here but not everywhere.)
+    let still = unsafe {
+        let style = WS_POPUP | WS_VISIBLE;
+        let still =
+            CreateWindowExW(WS_EX_TOOLWINDOW, w!("Static"), w!(""), style, 0, 0, 20, 20, None, None, None, None).unwrap();
+        SetWindowLongPtrW(still, GWLP_HWNDPARENT, desktop.0 as isize);
+        still
+    };
     unsafe {
         let _ = ShowWindow(app, SW_RESTORE);
         let _ = SetWindowPos(app, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
@@ -136,6 +146,11 @@ fn show_desktop(when: &str, dock: HWND, app: HWND) -> Vec<String> {
     if !above(dock, desktop) {
         wrong.push(format!("{when}: the desktop covers the dock"));
     }
+    let kept = above(still, desktop);
+    say(&format!("{when}: Windows kept an attached window above the desktop by itself: {kept}"));
+    if !kept {
+        wrong.push(format!("{when}: being attached isn't enough to stay above the desktop"));
+    }
     press(&[VK_LWIN, VK_D]);
     wait(2500);
     say(&format!("{when}, off:    {}", describe()));
@@ -144,6 +159,9 @@ fn show_desktop(when: &str, dock: HWND, app: HWND) -> Vec<String> {
     }
     if !above(dock, desktop) {
         wrong.push(format!("{when}: the desktop covers the dock afterwards"));
+    }
+    unsafe {
+        let _ = DestroyWindow(still);
     }
     wrong
 }
