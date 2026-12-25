@@ -121,6 +121,8 @@ impl Backdrop {
         unsafe {
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
         }
+        // Peek would otherwise fade the glass out from under the dock.
+        crate::show_desktop::exclude_from_peek(hwnd);
         match Self::compose(hwnd, compositor) {
             Some((target, visual, shape)) => Some((hwnd, target, visual, shape)),
             None => {

@@ -13,6 +13,7 @@ mod menu;
 mod popup;
 mod running;
 mod shortcut;
+mod show_desktop;
 mod surface;
 
 use std::cell::{Cell, RefCell};
@@ -69,7 +70,7 @@ const MK_LBUTTON: usize = 0x0001;
 
 const TIMER_ID: usize = 1;
 const FRAME_MS: u32 = 15;
-/// Checks the cursor (auto-hide, pop up on mouseover) this often...
+/// Checks the cursor (auto-hide, pop up on mouseover) and Show Desktop this often...
 const POLL_ID: usize = 2;
 const POLL_MS: u32 = 25;
 /// ...and running apps and the Recycle Bin every this many polls (~1.5 s).
@@ -145,6 +146,11 @@ struct App {
     popped: bool,
     /// Popped up and now sliding away before dropping behind windows again.
     dropping: bool,
+    /// Tells when Show Desktop is on.
+    sentinel: Option<show_desktop::Sentinel>,
+    /// The desktop's window while Show Desktop is on, with the dock raised
+    /// above it.
+    raised_desktop: Option<HWND>,
     edge_since: Option<Instant>,
     away_since: Option<Instant>,
     polls: u32,
@@ -350,6 +356,7 @@ fn main() -> Result<()> {
             None,
         )?;
         DOCK_HWND.with(|h| h.set(hwnd));
+        show_desktop::exclude_from_peek(hwnd);
 
         mark("startup: before config", PROCESS_START.with(|t| *t));
         let mut config = config::load();
@@ -392,6 +399,8 @@ fn main() -> Result<()> {
                 press: None,
                 popped: false,
                 dropping: false,
+                sentinel: if shot.is_none() { show_desktop::Sentinel::new(instance) } else { None },
+                raised_desktop: None,
                 edge_since: None,
                 away_since: None,
                 polls: SLOW_POLL_EVERY - 1,
@@ -717,6 +726,16 @@ impl App {
         } else {
             self.dock.config.settings.layering
         };
+        // Show Desktop covers a dock that isn't always on top. Lift it over
+        // the desktop until that ends.
+        if let Some(desktop) = self.raised_desktop.filter(|_| layering != Layering::Top) {
+            KEEP_BOTTOM.with(|k| k.set(false));
+            show_desktop::raise_over(self.hwnd, desktop);
+            if let Some(blur) = self.backdrop.as_ref().and_then(|b| b.shown()) {
+                backdrop::restack(blur, self.hwnd);
+            }
+            return;
+        }
         KEEP_BOTTOM.with(|k| k.set(layering == Layering::Bottom));
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
         unsafe {
@@ -739,6 +758,39 @@ impl App {
         }
         if let Some(blur) = self.backdrop.as_ref().and_then(|b| b.shown()) {
             backdrop::restack(blur, self.hwnd);
+        }
+    }
+
+    /// Keeps the dock in view during Show Desktop, and puts it back after.
+    fn follow_show_desktop(&mut self) {
+        let Some(sentinel) = &self.sentinel else { return };
+        let mut desktop = sentinel.raised_desktop();
+        if desktop.is_some() && self.raised_desktop.is_none() {
+            // The sentinel could have ended up below the desktop some other
+            // way. Sinking it puts that right, but changes nothing during
+            // Show Desktop.
+            sentinel.sink();
+            desktop = sentinel.raised_desktop();
+        }
+        let was = std::mem::replace(&mut self.raised_desktop, desktop);
+        match desktop {
+            // Just raised, or something put the dock back below it.
+            Some(d) if was != desktop || show_desktop::is_below(self.hwnd, ipc::DOCK_CLASS, d) => {
+                self.apply_layering();
+            }
+            None if was.is_some() => {
+                if self.dock.config.settings.layering == Layering::Normal && !self.popped {
+                    // Applying "Normal" would put the dock in front of the
+                    // windows that just came back; go behind them instead.
+                    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                    unsafe {
+                        let _ = SetWindowPos(self.hwnd, HWND_BOTTOM, 0, 0, 0, 0, flags);
+                    }
+                } else {
+                    self.apply_layering();
+                }
+            }
+            _ => {}
         }
     }
 
@@ -805,9 +857,10 @@ impl App {
         self.animate();
     }
 
-    /// Runs every POLL_MS: the reveal strip, pop up on mouseover, and (less
-    /// often) running apps and the Recycle Bin.
+    /// Runs every POLL_MS: Show Desktop, the reveal strip, pop up on mouseover,
+    /// and (less often) running apps and the Recycle Bin.
     fn poll(&mut self) {
+        self.follow_show_desktop();
         let mut pt = POINT::default();
         if unsafe { GetCursorPos(&mut pt) }.is_ok() {
             let strip = (3.0 * self.dock.scale).max(4.0) as i32;
